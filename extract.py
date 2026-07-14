@@ -1,6 +1,28 @@
 import pyshark
-from urllib.parse import unquote
+from urllib.parse import unquote_plus
 import asyncio
+
+def _clean(value):
+    return unquote_plus(str(value)).replace(" ", "")
+
+def _field(layer, name):
+    try:
+        return getattr(layer, name)
+    except Exception:
+        return ""
+
+def _request_payload(packet):
+    if 'HTTP' not in packet:
+        return ""
+    http = packet.http
+    if not _field(http, 'request_method'):
+        return ""
+    parts = [
+        _field(http, 'request_full_uri'),
+        _field(http, 'request_uri'),
+        _field(http, 'file_data'),
+    ]
+    return _clean("&".join(str(part) for part in parts if part))
 
 def judgtype(pcap_file):
     loop = asyncio.new_event_loop()
@@ -10,8 +32,8 @@ def judgtype(pcap_file):
     packets = pyshark.FileCapture(pcap_file, display_filter='http')
     for packet in packets:
         try:
-            if('HTTP' in packet and 'GET' in packet.http.request_method):
-                chat = unquote(packet.http.chat).replace(" ", "")
+            if('HTTP' in packet and _field(packet.http, 'request_method')):
+                chat = _request_payload(packet)
                 if("sleep(" in chat):
                     ty = 0
                     break
@@ -25,18 +47,30 @@ def judgtype(pcap_file):
     packets.close()
     return ty
 
-def extract(pcap_file):
+def extract(pcap_file, ty=255):
     f = open("data.txt",'w')
     packets = pyshark.FileCapture(pcap_file, display_filter='http')
-    count = 0
+    last_request = ""
     for packet in packets:
         try:
-            if ('HTTP' in packet):
-                res = unquote(packet.http.response_for_uri)
-                length = len(packet.http.file_data)
-                f.write(str(length)+'LENGTH'+res+'END'+'\n')
+            if ('HTTP' not in packet):
+                continue
+
+            request = _request_payload(packet)
+            if request:
+                last_request = request
+                if ty == 0:
+                    f.write(str(packet.sniff_timestamp) + 'LENGTH' + request + 'END' + '\n')
+                continue
+
+            if ty == 0:
+                continue
+
+            if last_request:
+                length = len(str(packet.http.file_data))
+                f.write(str(length)+'LENGTH'+last_request+'END'+'\n')
         except:
             continue
-        count += 1
     packets.close()
+    f.close()
 
